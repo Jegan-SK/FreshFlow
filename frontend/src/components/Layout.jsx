@@ -12,7 +12,7 @@ const NAV_ITEMS = [
     { to: "/reports", label: "Reports" }
 ];
 
-export function Layout() {
+export function Layout({ showLogout = false, onLogout = null }) {
     const [connectionStatus, setConnectionStatus] = useState("checking");
 
     useEffect(() => {
@@ -71,6 +71,15 @@ export function Layout() {
                     </div>
                     <div>Timezone: Asia/Kolkata (INR)</div>
                     <div>Review 1 · Ledger &amp; FEFO</div>
+                    {showLogout && onLogout ? (
+                        <button
+                            type="button"
+                            className="logout-btn"
+                            onClick={onLogout}
+                        >
+                            Log Out
+                        </button>
+                    ) : null}
                 </div>
             </aside>
 

@@ -1,4 +1,35 @@
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
+const DEMO_TOKEN_STORAGE_KEY = "freshflow_demo_token";
+
+let unauthorizedHandler = null;
+
+export function getDemoToken() {
+    try {
+        return window.sessionStorage.getItem(DEMO_TOKEN_STORAGE_KEY) || "";
+    } catch {
+        return "";
+    }
+}
+
+export function setDemoToken(token) {
+    try {
+        if (token) {
+            window.sessionStorage.setItem(DEMO_TOKEN_STORAGE_KEY, token);
+        } else {
+            window.sessionStorage.removeItem(DEMO_TOKEN_STORAGE_KEY);
+        }
+    } catch {
+        // Ignore sessionStorage restrictions.
+    }
+}
+
+export function clearDemoToken() {
+    setDemoToken("");
+}
+
+export function setUnauthorizedHandler(handler) {
+    unauthorizedHandler = typeof handler === "function" ? handler : null;
+}
 
 export class ApiError extends Error {
     constructor(status, message, details = null) {
@@ -9,11 +40,18 @@ export class ApiError extends Error {
     }
 }
 
-async function request(method, path, body = null) {
+async function request(method, path, body = null, { skipAuth = false } = {}) {
     const options = {
         method,
         headers: {}
     };
+
+    if (!skipAuth) {
+        const token = getDemoToken();
+        if (token) {
+            options.headers["Authorization"] = `Bearer ${token}`;
+        }
+    }
 
     if (body !== null) {
         options.headers["Content-Type"] = "application/json";
@@ -37,11 +75,14 @@ async function request(method, path, body = null) {
     }
 
     if (!response.ok) {
-        throw new ApiError(
-            response.status,
-            payload?.message || `Request failed with status ${response.status}.`,
-            payload?.details || null
-        );
+        const message = payload?.message || `Request failed with status ${response.status}.`;
+        if (response.status === 401 && !skipAuth) {
+            clearDemoToken();
+            if (unauthorizedHandler) {
+                unauthorizedHandler(message);
+            }
+        }
+        throw new ApiError(response.status, message, payload?.details || null);
     }
 
     return payload;
@@ -59,8 +100,12 @@ function buildQuery(params = {}) {
 }
 
 export const api = {
-    getHealth: () => request("GET", "/health"),
-    getDbStatus: () => request("GET", "/db-test"),
+    getHealth: () => request("GET", "/health", null, { skipAuth: true }),
+    getDbStatus: () => request("GET", "/db-test", null, { skipAuth: true }),
+
+    // Shared-demo access gate
+    loginDemo: (passcode) => request("POST", "/api/auth/login", { passcode }, { skipAuth: true }),
+    verifyDemoSession: () => request("GET", "/api/auth/session"),
 
     // Reference
     getUnits: () => request("GET", "/api/units"),

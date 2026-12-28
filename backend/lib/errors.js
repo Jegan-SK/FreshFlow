@@ -48,6 +48,10 @@ function errorHandler(err, req, res, next) {
         return res.status(400).json({ message: "Invalid JSON request body." });
     }
 
+    if (err.type === "entity.too.large" || err.status === 413) {
+        return res.status(413).json({ message: "Request body exceeds the maximum allowed size." });
+    }
+
     const mapped = mapPgError(err);
     if (mapped) {
         const payload = { message: mapped.message };

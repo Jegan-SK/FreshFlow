@@ -1,10 +1,11 @@
 const crypto = require("node:crypto");
 const path = require("node:path");
-require("dotenv").config({ path: path.resolve(__dirname, "../.env"), quiet: true });
-
-const pool = require("../db");
-const { withTransaction } = require("../lib/dbTransaction");
-const { getDemoBusinessId, getBusiness } = require("../lib/context");
+const { getBusiness } = require("../lib/context");
+const {
+    createSupabasePool,
+    getSupabaseDemoBusinessId,
+    sanitizeErrorMessage
+} = require("./supabaseClient");
 
 const DEMO_OWNER_EMAIL = "demo-owner@freshflow.local";
 const DEMO_OWNER_NAME = "FreshFlow Demo Owner";
@@ -16,10 +17,11 @@ function generateNonPlaintextPasswordHash() {
     return `scrypt$${salt}$${derived}`;
 }
 
-async function seedDemoOwner() {
-    const businessId = getDemoBusinessId();
+async function seedDemoOwnerWithPool(targetPool, businessId) {
+    const client = await targetPool.connect();
+    try {
+        await client.query("BEGIN");
 
-    return withTransaction(async (client) => {
         const business = await getBusiness(client, businessId);
 
         const existingMember = await client.query(
@@ -36,6 +38,7 @@ async function seedDemoOwner() {
         );
 
         if (existingMember.rows.length > 0) {
+            await client.query("COMMIT");
             return {
                 created: false,
                 businessId: business.id,
@@ -80,6 +83,8 @@ async function seedDemoOwner() {
             [businessId, userRow.id]
         );
 
+        await client.query("COMMIT");
+
         return {
             created: true,
             businessId: business.id,
@@ -92,22 +97,56 @@ async function seedDemoOwner() {
                 status: "active"
             }
         };
-    });
+    } catch (error) {
+        try {
+            await client.query("ROLLBACK");
+        } catch (rollbackError) {
+            console.error("Transaction rollback failed:", sanitizeErrorMessage(rollbackError.message));
+        }
+        throw error;
+    } finally {
+        client.release();
+    }
+}
+
+async function seedDemoOwner() {
+    require("dotenv").config({ path: path.resolve(__dirname, "../.env"), quiet: true });
+    const pool = require("../db");
+    const { getDemoBusinessId } = require("../lib/context");
+    return seedDemoOwnerWithPool(pool, getDemoBusinessId());
 }
 
 if (require.main === module) {
-    seedDemoOwner()
-        .then(async (result) => {
-            console.log(result.created ? "Demo owner seeded:" : "Demo owner already present:", result);
-            await pool.end();
-        })
-        .catch(async (error) => {
-            console.error("Demo owner seed failed:", error.message);
-            await pool.end();
-            process.exit(1);
-        });
+    const useSupabase = process.argv.includes("--supabase");
+    let targetPool;
+
+    (async () => {
+        try {
+            if (useSupabase) {
+                console.log("Target: Supabase (loaded explicitly from backend/.env.supabase; IPv6-first + verified SSL)");
+                targetPool = createSupabasePool();
+                const businessId = getSupabaseDemoBusinessId();
+                const result = await seedDemoOwnerWithPool(targetPool, businessId);
+                console.log(result.created ? "Demo owner seeded:" : "Demo owner already present:", result);
+            } else {
+                require("dotenv").config({ path: path.resolve(__dirname, "../.env"), quiet: true });
+                targetPool = require("../db");
+                const { getDemoBusinessId } = require("../lib/context");
+                const result = await seedDemoOwnerWithPool(targetPool, getDemoBusinessId());
+                console.log(result.created ? "Demo owner seeded:" : "Demo owner already present:", result);
+            }
+        } catch (error) {
+            console.error("Demo owner seed failed:", sanitizeErrorMessage(error.message));
+            process.exitCode = 1;
+        } finally {
+            if (targetPool) {
+                await targetPool.end().catch(() => {});
+            }
+        }
+    })();
 }
 
 module.exports = {
-    seedDemoOwner
+    seedDemoOwner,
+    seedDemoOwnerWithPool
 };

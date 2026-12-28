@@ -3,8 +3,10 @@ require("dotenv").config({ path: path.resolve(__dirname, ".env"), quiet: true })
 
 const express = require("express");
 const cors = require("cors");
+const { rateLimit } = require("express-rate-limit");
 const pool = require("./db");
 const { errorHandler } = require("./lib/errors");
+const { isDemoAuthEnabled, requireDemoAuth } = require("./lib/demoAuth");
 const { unitsRouter, locationsRouter } = require("./routes/reference");
 
 const app = express();
@@ -22,6 +24,8 @@ function parseAllowedOrigins() {
 }
 
 const allowedOrigins = parseAllowedOrigins();
+
+app.set("trust proxy", 1);
 
 app.use(
     cors({
@@ -41,10 +45,31 @@ app.use(
             }
 
             return callback(null, false);
-        }
+        },
+        allowedHeaders: ["Content-Type", "Authorization"],
+        methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+        credentials: false
     })
 );
-app.use(express.json());
+
+app.use(express.json({ limit: "100kb" }));
+
+const apiRateLimiter = rateLimit({
+    windowMs: Number(process.env.API_RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000,
+    limit: Number(process.env.API_RATE_LIMIT_MAX) || 300,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+        message: "Too many API requests. Please wait before trying again."
+    }
+});
+
+// Public demo login route & session validation (only /api/auth/login is unauthenticated)
+app.use("/api", apiRateLimiter);
+app.use("/api/auth", require("./routes/auth"));
+
+// Protect all remaining /api/* endpoints when demo access gate is enabled
+app.use("/api", requireDemoAuth);
 
 // Core Review 1 APIs
 app.use("/api/products", require("./routes/products"));
@@ -62,33 +87,40 @@ app.get("/", (req, res) => {
 
 // Cloud health check endpoint (does not expose internal DB metadata)
 app.get("/health", async (req, res) => {
+    const authRequired = isDemoAuthEnabled();
     try {
         await pool.query("SELECT 1");
         res.status(200).json({
             status: "ok",
-            database: "connected"
+            database: "connected",
+            authRequired
         });
     } catch (error) {
         console.error("Health check failed:", error.message);
         res.status(503).json({
             status: "error",
-            database: "disconnected"
+            database: "disconnected",
+            authRequired
         });
     }
 });
 
-// Database connection test (retained for local diagnostics/tests)
+// Database connection test (disabled in production)
 app.get("/db-test", async (req, res) => {
+    if (process.env.NODE_ENV === "production") {
+        return res.status(404).json({ message: "Not found." });
+    }
+
     try {
         const result = await pool.query("SELECT current_database()");
 
-        res.json({
+        return res.json({
             message: "Database connected successfully!",
             database: result.rows[0].current_database
         });
     } catch (error) {
         console.error(error.message);
-        res.status(500).json({ message: "Database connection failed." });
+        return res.status(500).json({ message: "Database connection failed." });
     }
 });
 

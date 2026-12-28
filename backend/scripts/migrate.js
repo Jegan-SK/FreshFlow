@@ -1,6 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const pool = require("../db");
+const { createSupabasePool, sanitizeErrorMessage } = require("./supabaseClient");
 
 const SQL_DIR = path.resolve(__dirname, "../sql");
 
@@ -13,7 +13,9 @@ async function ensureMigrationsTable(client) {
     `);
 }
 
-async function runMigrations() {
+async function runMigrations(options = {}) {
+    const targetPool = options.pool || require("../db");
+
     if (!fs.existsSync(SQL_DIR)) {
         throw new Error(`SQL migration directory not found: ${SQL_DIR}`);
     }
@@ -28,7 +30,7 @@ async function runMigrations() {
         return { applied: [], skipped: [] };
     }
 
-    const client = await pool.connect();
+    const client = await targetPool.connect();
     const applied = [];
     const skipped = [];
 
@@ -57,8 +59,12 @@ async function runMigrations() {
                 await client.query("COMMIT");
                 applied.push(filename);
             } catch (error) {
-                await client.query("ROLLBACK");
-                throw new Error(`Migration ${filename} failed: ${error.message}`);
+                try {
+                    await client.query("ROLLBACK");
+                } catch (rollbackError) {
+                    console.error("Rollback failed:", sanitizeErrorMessage(rollbackError.message));
+                }
+                throw new Error(`Migration ${filename} failed: ${sanitizeErrorMessage(error.message)}`);
             }
         }
     } finally {
@@ -69,16 +75,26 @@ async function runMigrations() {
 }
 
 if (require.main === module) {
-    runMigrations()
-        .then(async (result) => {
+    const useSupabase = process.argv.includes("--supabase");
+    let targetPool;
+
+    (async () => {
+        try {
+            targetPool = useSupabase ? createSupabasePool() : require("../db");
+            if (useSupabase) {
+                console.log("Target: Supabase (loaded explicitly from backend/.env.supabase; IPv6-first + verified SSL)");
+            }
+            const result = await runMigrations({ pool: targetPool });
             console.log("Migrations complete:", result);
-            await pool.end();
-        })
-        .catch(async (error) => {
-            console.error(error.message);
-            await pool.end();
-            process.exit(1);
-        });
+        } catch (error) {
+            console.error(sanitizeErrorMessage(error.message));
+            process.exitCode = 1;
+        } finally {
+            if (targetPool) {
+                await targetPool.end().catch(() => {});
+            }
+        }
+    })();
 }
 
 module.exports = {
